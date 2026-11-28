@@ -164,6 +164,14 @@ impl HyperliquidExecutionClient {
         }
     }
 
+    /// The new-order action's expiry: `SubmitOrder.params["expires_after_ms"]`
+    /// when set (0 for none), else `order_expires_after_ms`.
+    fn resolve_expires_after_ms(params: Option<&Params>, default: Option<u64>) -> Option<u64> {
+        params
+            .and_then(|p| p.get_u64("expires_after_ms"))
+            .or(default)
+    }
+
     fn resolve_slippage_bps(&self, params: Option<&Params>) -> u32 {
         params
             .and_then(|p| p.get_u64("market_order_slippage_bps"))
@@ -1004,7 +1012,8 @@ impl ExecutionClient for HyperliquidExecutionClient {
         let nested_spawner = task_spawner.clone();
         let builder = self.http_client.builder_attribution();
         let denied_order = order.clone();
-        let expires_after_ms = self.config.order_expires_after_ms;
+        let expires_after_ms =
+            Self::resolve_expires_after_ms(cmd.params.as_ref(), self.config.order_expires_after_ms);
 
         if let Err(e) = task_spawner.spawn(async move {
             http_client.cache_client_order_id_cloid(order.client_order_id(), cloid);
@@ -1182,7 +1191,8 @@ impl ExecutionClient for HyperliquidExecutionClient {
         let staged_brackets = self.staged_brackets.clone();
         let builder = self.http_client.builder_attribution();
         let nested_spawner = task_spawner.clone();
-        let expires_after_ms = self.config.order_expires_after_ms;
+        let expires_after_ms =
+            Self::resolve_expires_after_ms(cmd.params.as_ref(), self.config.order_expires_after_ms);
 
         if let Err(e) = task_spawner.spawn(async move {
             if let Some((parent_id, children)) = staged_children {
@@ -7566,6 +7576,23 @@ mod tests {
         });
 
         assert_eq!(failure, CommandFailure::venue_rejected(reason));
+    }
+
+    #[rstest]
+    #[case(None, Some(350))]
+    #[case(Some(2000), Some(2000))]
+    #[case(Some(0), Some(0))]
+    fn test_resolve_expires_after_ms(#[case] param: Option<u64>, #[case] expected: Option<u64>) {
+        let params = param.map(|ms| {
+            let mut p = nautilus_core::Params::new();
+            p.insert("expires_after_ms".to_owned(), ms.into());
+            p
+        });
+
+        assert_eq!(
+            HyperliquidExecutionClient::resolve_expires_after_ms(params.as_ref(), Some(350)),
+            expected
+        );
     }
 
     #[rstest]
