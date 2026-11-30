@@ -117,6 +117,12 @@ pub struct OrderMatchingEngineConfig {
     /// behind older ones. On an L3 book; on others it joins the front. Any
     /// modified order joins the back, since the venue makes it a new order.
     pub queue_priority_ms: Option<u64>,
+    /// A trade whose id starts with this only fills resting orders that are
+    /// at the front of their price's queue (or priced through the trade): it
+    /// doesn't advance any order's queue position. A backtest replaying its
+    /// own past fills uses it, so the takers that traded with it meet the
+    /// simulated orders without taking other participants' book orders.
+    pub fill_only_trade_prefix: Option<String>,
     /// With `queue_priority_ms` on an L3 book, the priority rates: an order
     /// goes ahead of the orders at its price less than `queue_priority_ms`
     /// old at a lower rate, and stays behind those at an equal or higher one;

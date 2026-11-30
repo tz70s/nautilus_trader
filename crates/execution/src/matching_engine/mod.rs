@@ -2669,7 +2669,15 @@ impl OrderMatchingEngine {
 
         self.start_trade_iteration(trade.size);
 
-        if self.config.liquidity_consumption && self.book_type != BookType::L1_MBP {
+        let fill_only = self
+            .config
+            .fill_only_trade_prefix
+            .as_deref()
+            .is_some_and(|prefix| trade.trade_id.as_str().starts_with(prefix));
+
+        if fill_only {
+            self.queue_excess.clear();
+        } else if self.config.liquidity_consumption && self.book_type != BookType::L1_MBP {
             self.seed_trade_consumption(
                 price_raw,
                 trade.size.raw(),
@@ -2679,7 +2687,9 @@ impl OrderMatchingEngine {
         }
 
         self.resolve_pending_on_trade(price_raw);
-        self.decrement_queue_on_trade(price_raw, trade.size.raw(), aggressor_side);
+        if !fill_only {
+            self.decrement_queue_on_trade(price_raw, trade.size.raw(), aggressor_side);
+        }
 
         self.iterate(trade.ts_init, aggressor_side);
 
@@ -12734,6 +12744,89 @@ mod tests {
             .filled_qty()
             .as_f64();
         assert_eq!(filled, filled_after_old);
+    }
+
+    #[rstest]
+    // An order of 10 rests ahead of ours: the fill-only trade neither fills
+    // ours nor takes the 10 ahead of it.
+    #[case::behind_the_queue(true, 0.0, Some(10.0))]
+    // Nothing ahead: it fills ours.
+    #[case::front_of_the_queue(false, 5.0, None)]
+    fn test_a_fill_only_trade_fills_only_the_front_of_the_queue(
+        #[case] order_ahead: bool,
+        #[case] filled: f64,
+        #[case] ahead_after: Option<f64>,
+    ) {
+        let instrument = InstrumentAny::CryptoPerpetual(crypto_perpetual_ethusdt());
+        let instrument_id = instrument.id();
+        let clock = Rc::new(RefCell::new(VirtualClock::new()));
+        let (mut engine, cache) = get_queue_engine_clock(
+            instrument,
+            BookType::L3_MBO,
+            OrderMatchingEngineConfig {
+                trade_execution: true,
+                queue_position: true,
+                fill_only_trade_prefix: Some("own-".to_string()),
+                ..Default::default()
+            },
+            Rc::clone(&clock),
+        );
+        if order_ahead {
+            let delta = OrderBookDelta::new(
+                instrument_id,
+                BookAction::Add,
+                BookOrder::new(
+                    OrderSide::Sell,
+                    Price::from("100.00"),
+                    Quantity::from("10.000"),
+                    1,
+                ),
+                0,
+                1,
+                UnixNanos::from(0),
+                UnixNanos::from(0),
+            );
+            engine.process_order_book_delta(&delta).unwrap();
+        }
+        clock
+            .borrow_mut()
+            .advance_time(UnixNanos::from(1_000_000_000), true);
+        let client_order_id = ClientOrderId::from("O-FILL-ONLY");
+        let mut order = OrderTestBuilder::new(OrderType::Limit)
+            .instrument_id(instrument_id)
+            .side(OrderSide::Sell)
+            .price(Price::from("100.00"))
+            .quantity(Quantity::from("5.000"))
+            .client_order_id(client_order_id)
+            .submit(true)
+            .build();
+        process_cached_order(&mut engine, &mut order, AccountId::from("SIM-001"));
+        let trade = TradeTick::new(
+            instrument_id,
+            Price::from("100.00"),
+            Quantity::from("15.000"),
+            AggressorSide::Buy,
+            TradeId::new("own-1"),
+            UnixNanos::from(1_100_000_000_u64),
+            UnixNanos::from(1_100_000_000_u64),
+        );
+        engine.process_trade_tick(&trade);
+        let filled_qty = cache
+            .borrow()
+            .order(&client_order_id)
+            .unwrap()
+            .filled_qty()
+            .as_f64();
+        assert_eq!(filled_qty, filled);
+        if let Some(ahead) = ahead_after {
+            assert_eq!(
+                engine.queue_ahead_total.get(&client_order_id),
+                Some(&(
+                    Price::from("100.00").raw(),
+                    Quantity::from(&*format!("{ahead:.3}")).raw()
+                )),
+            );
+        }
     }
 
     #[rstest]

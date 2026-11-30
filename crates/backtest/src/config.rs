@@ -359,6 +359,10 @@ pub struct SimulatedVenueConfig {
     /// With `queue_priority_ms` on an L3 book, the book orders that went
     /// ahead of others, filled by the replay (see [`InsertBefore`]).
     pub insert_before: Option<InsertBefore>,
+    /// A trade whose id starts with this only fills simulated orders at the
+    /// front of their queue, advancing none (see the matching engine's
+    /// `fill_only_trade_prefix`).
+    pub fill_only_trade_prefix: Option<String>,
     /// If one-triggers-other orders wait for the parent to fill completely.
     #[builder(default = false)]
     pub oto_full_trigger: bool,
