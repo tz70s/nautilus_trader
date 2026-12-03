@@ -724,9 +724,7 @@ impl HyperliquidWebSocketClient {
                     _ => Ok(parsed),
                 }
             }
-            PostResponsePayload::Error { payload } => Err(PostRequestError::AfterDispatch(
-                map_post_payload_error(payload, weight),
-            )),
+            PostResponsePayload::Error { payload } => Err(post_payload_failure(payload, weight)),
             PostResponsePayload::Info { payload } => {
                 Err(PostRequestError::AfterDispatch(HyperliquidError::decode(
                     format!("expected action post response, received info payload: {payload}"),
@@ -2523,6 +2521,19 @@ pub fn is_expired_action_error(reason: &str) -> bool {
     reason.contains(EXPIRED_ACTION_ERROR)
 }
 
+/// Hyperliquid refuses a rate-limited post before it acts on it, so the
+/// command is rejected rather than of unknown outcome, and its strategy hears
+/// of it at once instead of waiting for reconciliation.
+fn post_payload_failure(payload: String, weight: u32) -> PostRequestError {
+    match map_post_payload_error(payload, weight) {
+        error @ HyperliquidError::RateLimit { .. } => PostRequestError::Rejected {
+            reason: error.to_string(),
+            error,
+        },
+        error => PostRequestError::AfterDispatch(error),
+    }
+}
+
 fn map_post_payload_error(payload: String, weight: u32) -> HyperliquidError {
     let lower = payload.to_ascii_lowercase();
     let message = format!("WebSocket post error: {payload}");
@@ -3619,6 +3630,23 @@ mod tests {
                 retry_after_ms: None,
             }
         ));
+    }
+
+    #[rstest]
+    fn test_post_payload_rate_limit_is_rejected() {
+        let failure = post_payload_failure("429 Too Many Requests".to_string(), 1);
+
+        let PostRequestError::Rejected { reason, .. } = failure else {
+            panic!("expected a rejection, was {failure:?}");
+        };
+        assert!(reason.starts_with("Rate limited on exchange"), "{reason}");
+    }
+
+    #[rstest]
+    fn test_post_payload_other_error_is_after_dispatch() {
+        let failure = post_payload_failure("500 Internal Server Error".to_string(), 1);
+
+        assert!(matches!(failure, PostRequestError::AfterDispatch(_)));
     }
 
     #[rstest]
