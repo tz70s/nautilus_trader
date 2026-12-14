@@ -16,7 +16,7 @@
 use std::{cell::RefCell, fmt, rc::Rc};
 
 use ahash::AHashMap;
-use nautilus_model::data::order::OrderId;
+use nautilus_model::{data::order::OrderId, identifiers::InstrumentId};
 use serde::{Deserialize, Serialize};
 
 /// Queue priority by rate, as Hyperliquid's: among orders less than
@@ -30,16 +30,27 @@ use serde::{Deserialize, Serialize};
 /// `orders` holds each order that the venue placed ahead of an earlier order
 /// at its price (its `insert_before`): the order it went ahead of. An order
 /// without a known rate is taken to pay `inserted_rate` if it is in
-/// `orders`, else none. Own orders pay `own_rate`, but none once modified.
+/// `orders`, else none. Own orders pay their instrument's rate in
+/// `own_rates`, else `own_rate`, but none once modified.
 #[derive(Clone, Default)]
 pub struct InsertBefore {
     pub orders: Rc<RefCell<AHashMap<OrderId, OrderId>>>,
     pub rates: Rc<RefCell<AHashMap<OrderId, u64>>>,
     pub own_rate: u64,
+    pub own_rates: AHashMap<InstrumentId, u64>,
     pub inserted_rate: u64,
 }
 
 impl InsertBefore {
+    /// The rate our own new orders on `instrument_id` pay.
+    #[must_use]
+    pub fn own_rate_of(&self, instrument_id: &InstrumentId) -> u64 {
+        self.own_rates
+            .get(instrument_id)
+            .copied()
+            .unwrap_or(self.own_rate)
+    }
+
     #[must_use]
     pub fn rate(&self, id: &OrderId) -> u64 {
         if let Some(&rate) = self.rates.borrow().get(id) {
@@ -62,10 +73,11 @@ impl fmt::Debug for InsertBefore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "InsertBefore({} orders, {} rates, own rate {}, inserted rate {})",
+            "InsertBefore({} orders, {} rates, own rate {}, own rates {:?}, inserted rate {})",
             self.orders.borrow().len(),
             self.rates.borrow().len(),
             self.own_rate,
+            self.own_rates,
             self.inserted_rate
         )
     }
@@ -169,5 +181,18 @@ mod tests {
         assert!(!config.oto_full_trigger);
         assert!(!config.defer_option_settlement);
         assert_eq!(config.price_protection_points, None);
+    }
+
+    #[rstest]
+    fn test_own_rate_of_falls_back_to_own_rate() {
+        let btc = InstrumentId::from("BTC-USD-PERP.HYPERLIQUID");
+        let eth = InstrumentId::from("ETH-USD-PERP.HYPERLIQUID");
+        let inserts = InsertBefore {
+            own_rate: 10,
+            own_rates: AHashMap::from_iter([(btc, 30)]),
+            ..Default::default()
+        };
+        assert_eq!(inserts.own_rate_of(&btc), 30);
+        assert_eq!(inserts.own_rate_of(&eth), 10);
     }
 }

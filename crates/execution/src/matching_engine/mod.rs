@@ -668,7 +668,11 @@ impl OrderMatchingEngine {
         let now = self.clock.borrow().timestamp_ns().as_u64();
         let inserts = self.config.insert_before.clone();
         // Without rates a priority order outranks every young one.
-        let rate = priority_ms.map_or(0, |_| inserts.as_ref().map_or(u64::MAX, |i| i.own_rate));
+        let rate = priority_ms.map_or(0, |_| {
+            inserts
+                .as_ref()
+                .map_or(u64::MAX, |i| i.own_rate_of(&self.instrument.id()))
+        });
         let ahead = |id: &OrderId, ts: &AHashMap<OrderId, (UnixNanos, PriceRaw)>, ms: u64| {
             ts.get(id)
                 .is_none_or(|(t, _)| t.as_u64() + ms * 1_000_000 <= now)
